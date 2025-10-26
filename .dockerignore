@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+
+# VCS
+.git
+.gitignore
+
+# Local configuration
+.env
+.env.*
+*.local
+
+# IDE/editor clutter
+.vscode/
+.idea/
+*.swp
+
+# Tests & emulators data
+tests/*
+firebase-debug.log
+storage-debug.log
+firestore-debug.log

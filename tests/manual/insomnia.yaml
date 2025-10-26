@@ -1,0 +1,201 @@
+_type: export
+__export_format: 4
+__export_date: "2025-10-25T00:00:00.000Z"
+__export_source: "insomnia.messagebox.local"
+resources:
+  - _id: wrk_messagebox
+    _type: workspace
+    name: messagebox
+    description: "Insomnia workspace for messagebox"
+
+  - _id: env_base
+    _type: environment
+    parentId: wrk_messagebox
+    name: Base Environment
+    data:
+      scheme: http
+      host: 127.0.0.1
+      port: 7700
+      basePath: api
+      baseUrl: "{{ _.scheme }}://{{ _.host }}:{{ _.port }}"
+    dataPropertyOrder: null
+    color: null
+    isPrivate: false
+
+  - _id: env_local_testing
+    _type: environment
+    parentId: env_base
+    name: Local Testing
+    data:
+      # App runtime
+      projectId: local-dev
+      serviceAddress: ":7700"
+      scheme: http
+      host: 127.0.0.1
+      port: 7700
+      basePath: api
+      baseUrl: "{{ _.scheme }}://{{ _.host }}:{{ _.port }}"
+
+      # Firebase Emulator variables
+      firestoreEmulatorHost: 127.0.0.1:8080
+      firebaseAuthEmulatorHost: 127.0.0.1:9099
+      storageEmulatorHost: 127.0.0.1:9199
+      pubsubEmulatorHost: 127.0.0.1:8085
+
+      # Auth helpers
+      apiKey: any
+      authBase: "http://{{ _.firebaseAuthEmulatorHost }}"
+      testEmail: tester@example.com
+      testPassword: password123
+
+      # Common headers
+      xUserId: test-user-1
+      idToken: ""
+
+      # Optional: manual messageId for GET/PUT/DELETE if not using chained response
+      messageId: ""
+    dataPropertyOrder: null
+    color: "#3d9970"
+    isPrivate: false
+
+  # New: Auth request group for emulator sign-up/sign-in
+  - _id: fld_auth
+    _type: request_group
+    parentId: wrk_messagebox
+    name: Auth (Emulator)
+    description: "Helpers to create a user and sign-in via Firebase Auth Emulator"
+
+  - _id: req_auth_signup
+    _type: request
+    parentId: fld_auth
+    name: Sign Up (Emulator)
+    method: POST
+    url: "{{ _.authBase }}/identitytoolkit.googleapis.com/v1/accounts:signUp?key={{ _.apiKey }}"
+    headers:
+      - name: Content-Type
+        value: application/json
+    body:
+      mimeType: application/json
+      text: |
+        {
+          "email": "{{ _.testEmail }}",
+          "password": "{{ _.testPassword }}",
+          "returnSecureToken": true
+        }
+
+  - _id: req_auth_signin
+    _type: request
+    parentId: fld_auth
+    name: Sign In (Emulator)
+    method: POST
+    url: "{{ _.authBase }}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={{ _.apiKey }}"
+    headers:
+      - name: Content-Type
+        value: application/json
+    description: "Run once to obtain idToken. Copy the token from the response into the Local Testing environment's idToken field."
+    body:
+      mimeType: application/json
+      text: |
+        {
+          "email": "{{ _.testEmail }}",
+          "password": "{{ _.testPassword }}",
+          "returnSecureToken": true
+        }
+
+  - _id: fld_messages
+    _type: request_group
+    parentId: wrk_messagebox
+    name: Messages
+    description: "CRUD endpoints for Message"
+
+  - _id: req_health
+    _type: request
+    parentId: wrk_messagebox
+    name: Health
+    method: GET
+    url: "{{ _.baseUrl }}/health"
+    headers: []
+    body: {}
+
+  - _id: req_create_message
+    _type: request
+    parentId: fld_messages
+    name: Create Message
+    method: POST
+    url: "{{ _.baseUrl }}/api/messages"
+    headers:
+      - name: Content-Type
+        value: application/json
+      - name: Authorization
+        value: "Bearer {{ _.idToken }}"
+    body:
+      mimeType: application/json
+      text: |
+        {
+          "message": {
+            "body": "Hello from Insomnia",
+            "tag": "insomnia",
+            "state": "Active"
+          },
+          "createdBy": "insomnia-creator"
+        }
+
+  - _id: req_get_message
+    _type: request
+    parentId: fld_messages
+    name: Get Message
+    method: GET
+    url: "{{ _.baseUrl }}/api/messages/{{ _.messageId }}"
+    headers:
+      - name: Authorization
+        value: "Bearer {{ _.idToken }}"
+    body: {}
+    description: "Set {{ _.messageId }} in the environment or paste the value from a Create response before calling."
+
+  - _id: req_update_message
+    _type: request
+    parentId: fld_messages
+    name: Update Message
+    method: PUT
+    url: "{{ _.baseUrl }}/api/messages/{{ _.messageId }}"
+    headers:
+      - name: Content-Type
+        value: application/json
+      - name: Authorization
+        value: "Bearer {{ _.idToken }}"
+    body:
+      mimeType: application/json
+      text: |
+        {
+          "message": {
+            "body": "Hello updated from Insomnia",
+            "tag": "insomnia",
+            "state": "Active"
+          },
+          "updatedBy": "insomnia-updator",
+          "changeType": "content"
+        }
+
+  - _id: req_delete_message
+    _type: request
+    parentId: fld_messages
+    name: Delete Message
+    method: DELETE
+    url: "{{ _.baseUrl }}/api/messages/{{ _.messageId }}"
+    headers:
+      - name: X-User-ID
+        value: "{{ _.xUserId }}"
+      - name: Authorization
+        value: "Bearer {{ _.idToken }}"
+    body: {}
+
+  - _id: req_list_messages
+    _type: request
+    parentId: fld_messages
+    name: List Messages
+    method: GET
+    url: "{{ _.baseUrl }}/api/messages?limit=20&offset=0&tag=insomnia&state=Active&createdBy=insomnia"
+    headers:
+      - name: Authorization
+        value: "Bearer {{ _.idToken }}"
+    body: {}

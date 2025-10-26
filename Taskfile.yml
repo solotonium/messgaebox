@@ -1,0 +1,209 @@
+# https://taskfile.dev
+
+version: '3'
+silent: false
+dotenv: ['build/.env']
+
+env:
+  BUILD_DIR: build
+  EMULATOR_DATA_DIR: build/emulator-data
+  EMULATOR_LOG: build/emulator.log
+  EMULATOR_PID: build/firebase-emulator.pid
+  APP_LOG: build/app.log
+  APP_PID: build/app.pid
+  DOCKER_BUILD_VERBOSE: '--progress=plain'
+  SVC_NAME: 'messagebox'
+
+vars:
+  SVC_VER:
+    sh: git describe --tags --always --dirty --match="v*" 2>/dev/null || echo "v0.0.0"
+  BUILD_DATE:
+    sh: date -u +'%Y-%m-%dT%H:%M:%SZ'
+  GIT_SHA:
+    sh: git rev-parse HEAD 2>/dev/null || echo "unknown"
+  DEPLOY_ENV:
+    sh: git rev-parse --abbrev-ref HEAD 2>/dev/null | grep -q 'main' && echo PROD || echo NON_PROD
+
+tasks:
+  default:
+    cmds:
+      - echo "Hello $USER!"
+      - task --list
+    silent: true
+
+  setup-tools:
+    desc: Install required tools
+    cmds:
+      - go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+      - go install honnef.co/go/tools/cmd/staticcheck@latest
+      - go install golang.org/x/vuln/cmd/govulncheck@latest
+      - curl -sL https://firebase.tools | bash
+
+  app:build-check:
+    desc: Run linters, static analysis and vulnerability check
+    cmds:
+      - go mod tidy
+      - go mod download
+      - go vet ./...
+      - golangci-lint run
+      - staticcheck ./...
+      - govulncheck  ./...    
+
+  app:clean:
+    desc: Clean the service build folder
+    cmds:
+      - rm -rf ./${BUILD_DIR}/{{.SVC_NAME}}-*
+
+  app:build-quick:
+    desc: Build the messagebox service
+    cmds:
+      - go build -a -trimpath -ldflags "-X main.Deployment={{.DEPLOY_ENV}} -X main.ServiceVersion={{.SVC_VER}} -X main.ServiceName={{.SVC_NAME}} -X main.BuildDate={{.BUILD_DATE}} -X main.GitSHA={{.GIT_SHA}}" -o ./${BUILD_DIR}/{{.SVC_NAME}}-{{.SVC_VER}} ./cmd/{{.SVC_NAME}}/.
+      - echo "Built {{.SVC_NAME}} version {{.SVC_VER}}"
+
+  app:build:
+    desc: Build the service with  checks
+    deps:
+      - app:clean
+      - app:build-check
+      - app:build-quick
+
+  app:docker-build:
+    desc: Build Docker image for Cloud Run (requires Docker daemon)
+    cmds:
+      - cmd: |
+          if ! command -v docker >/dev/null 2>&1; then
+            echo "Docker not found. Install Docker Desktop or start the daemon."
+            exit 1
+          fi
+          DOCKER_IMAGE="${IMAGE_REGION}-docker.pkg.dev/${DOCKER_REPO_PATH}:${DOCKER_TAG}"
+          echo "Building container image $DOCKER_IMAGE"
+          docker build -t "$DOCKER_IMAGE" .
+
+  app:start:
+    desc: Start the background app
+    deps:
+      - app:build
+    cmds:
+      - sh -c 'nohup ./build/{{.SVC_NAME}}-{{.SVC_VER}} > {{.APP_LOG}} 2>&1 & echo $! > {{.APP_PID}}'
+      - echo "App started in background (PID:$(cat {{.APP_PID}}), saved to {{.APP_PID}})"
+      - echo "Logs available at {{.APP_LOG}}"
+
+
+  app:stop:
+    desc: Stop the background app
+    cmds:
+      - cmd: |
+          if [ -f {{.APP_PID}} ]; then
+            echo "Stopping app..."
+            kill "$(cat {{.APP_PID}})" 2>/dev/null || true
+            rm -f {{.APP_PID}}
+          else
+            echo "No app pidfile found."
+          fi
+    silent: true
+
+  app:logs:
+    desc: Tail app logs
+    cmds:
+      - cmd: |
+          if [ -f {{.APP_LOG}} ]; then
+            tail -n +1 -f {{.APP_LOG}}
+          else
+            echo "No app.log yet. Start the app first."
+          fi
+
+  firebase-emulator:start:
+    desc: Start Firebase Emulator Suite in background
+    cmds:
+      - mkdir -p {{.EMULATOR_DATA_DIR}}
+      - |
+        IMPORT_FLAG=""
+        if [ "${EMULATOR_IMPORT_EXPORT}" = "true" ]; then
+          IMPORT_FLAG="--import={{.EMULATOR_DATA_DIR}} --export-on-exit"
+        fi
+        sh -c "nohup firebase emulators:start --only ${EMULATOR_SERVICES} --project ${PROJECT_ID} $IMPORT_FLAG > {{.EMULATOR_LOG}} 2>&1 & echo \$! > {{.EMULATOR_PID}}"
+      - echo "Firebase emulator started in background with the settings taken from build/.env (PID:$(cat {{.EMULATOR_PID}}), saved to {{.EMULATOR_PID}})"
+      - echo "Logs available at {{.EMULATOR_LOG}}"
+      - echo "Firestore at localhost:8080"
+      - echo "Auth at localhost:9099"
+
+  firebase-emulator:stop:
+    desc: Stop Firebase Emulator Suite and all related processes
+    cmds:
+      - |
+        echo "Stopping Firebase emulator suite..."
+
+        # Kill main process if PID file exists
+        if [ -f {{.EMULATOR_PID}} ]; then
+          PID=$(cat {{.EMULATOR_PID}})
+          if ps -p $PID > /dev/null 2>&1; then
+            kill $PID 2>/dev/null && echo "Killed main process (PID: $PID)" || echo "Failed to kill main process"
+          fi
+          rm -f {{.EMULATOR_PID}}
+        fi
+
+        # Kill all firebase emulator related processes
+        pkill -f "firebase emulators" && echo "Killed firebase emulator processes" || echo "No firebase emulator processes found"
+        pkill -f "cloud_firestore_emulator" && echo "Killed Firestore emulator processes" || echo "No Firestore emulator processes found"
+        pkill -f "firebase-auth-emulator" && echo "Killed Auth emulator processes" || echo "No Auth emulator processes found"
+        pkill -f "java.*firestore.*emulator" && echo "Killed Java firestore processes" || echo "No Java firestore processes found"
+
+        # Kill any processes listening on emulator ports
+        lsof -ti:8080 | xargs kill -9 2>/dev/null && echo "Killed processes on port 8080 (Firestore)" || echo "No processes found on port 8080"
+        lsof -ti:9099 | xargs kill -9 2>/dev/null && echo "Killed processes on port 9099 (Auth)" || echo "No processes found on port 9099"
+        lsof -ti:4000 | xargs kill -9 2>/dev/null && echo "Killed processes on port 4000 (Emulator UI)" || echo "No processes found on port 4000"
+        lsof -ti:9199 | xargs kill -9 2>/dev/null && echo "Killed processes on port 9199 (Storage)" || echo "No processes found on port 9199"
+        lsof -ti:8085 | xargs kill -9 2>/dev/null && echo "Killed processes on port 8085 (Pubsub)" || echo "No processes found on port 8085"
+
+        echo "Firebase emulator cleanup complete"
+
+
+  firebase-emulator:logs:
+    desc: Tail Firebase emulator logs
+    cmds:
+        - |
+            if [ -f {{.EMULATOR_LOG}} ]; then
+                tail -n +1 -f {{.EMULATOR_LOG}}
+            else
+                echo "No emulator.log yet. Start emulators first."
+            fi
+
+  local-env:start:
+    desc: Start emulators, build, and run the app
+    cmds:
+      - task: firebase-emulator:start
+      - task: app:start
+
+  local-env:stop:
+    desc: Stop app and emulators
+    cmds:
+      - task: app:stop
+      - task: firebase-emulator:stop
+
+  local-env:restart:
+    desc: Restart app and emulators
+    cmds:
+      - task: local-env:down
+      - task: local-env:up
+
+  local-env:status:
+    desc: Show status of app and emulators
+    cmds:
+      - cmd: |
+          status_line() {
+            NAME="$1"
+            PIDFILE="$2"
+            if [ -f "$PIDFILE" ]; then
+              PID="$(cat "$PIDFILE" 2>/dev/null)"
+              if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+                echo "$NAME: running (pid $PID)"
+              else
+                echo "$NAME: not running (stale pidfile)"
+              fi
+            else
+              echo "$NAME: stopped"
+            fi
+          }
+          status_line "App" "{{.APP_PID}}"
+          status_line "Firebase emulators" "{{.EMULATOR_PID}}"
+    silent: true
