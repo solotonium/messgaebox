@@ -2,22 +2,27 @@
 
 FROM golang:1.25.2 AS builder
 
-WORKDIR /src
+WORKDIR /app
 
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /out/app ./cmd/app
+RUN mkdir -p ./bin
+RUN CGO_ENABLED=0 GOARCH=amd64 GOOS=linux go build -o ./bin/messagebox ./cmd/messagebox/.
 
-FROM gcr.io/distroless/base-debian12 AS final
+FROM busybox:1.37.0-uclibc AS busybox
 
+FROM gcr.io/distroless/base-debian12 AS release-stage
+
+# Deploy the application binary into a lean image
 WORKDIR /app
 
-COPY --from=builder /out/app /app/app
+COPY --from=busybox /bin/sh /bin/sh
+COPY --from=builder /app/bin/messagebox /app/messagebox
+EXPOSE 7070
 
-ENV SERVICE_ADDRESS=:7700
-EXPOSE 7700
+USER nonroot:nonroot
 
-ENTRYPOINT ["/app/app"]
+ENTRYPOINT ["/bin/sh", "-c", "/app/messagebox"]

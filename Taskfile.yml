@@ -28,6 +28,7 @@ tasks:
   default:
     cmds:
       - echo "Hello $USER!"
+      - echo "service:" {{.SVC_NAME}} "version:" {{.SVC_VER}}
       - task --list
     silent: true
 
@@ -57,7 +58,7 @@ tasks:
   app:build-quick:
     desc: Build the messagebox service
     cmds:
-      - go build -a -trimpath -ldflags "-X main.Deployment={{.DEPLOY_ENV}} -X main.ServiceVersion={{.SVC_VER}} -X main.ServiceName={{.SVC_NAME}} -X main.BuildDate={{.BUILD_DATE}} -X main.GitSHA={{.GIT_SHA}}" -o ./${BUILD_DIR}/{{.SVC_NAME}}-{{.SVC_VER}} ./cmd/{{.SVC_NAME}}/.
+      - go build -a -trimpath -o ./${BUILD_DIR}/{{.SVC_NAME}}-{{.SVC_VER}} ./cmd/{{.SVC_NAME}}/.
       - echo "Built {{.SVC_NAME}} version {{.SVC_VER}}"
 
   app:build:
@@ -67,19 +68,7 @@ tasks:
       - app:build-check
       - app:build-quick
 
-  app:docker-build:
-    desc: Build Docker image for Cloud Run (requires Docker daemon)
-    cmds:
-      - cmd: |
-          if ! command -v docker >/dev/null 2>&1; then
-            echo "Docker not found. Install Docker Desktop or start the daemon."
-            exit 1
-          fi
-          DOCKER_IMAGE="${IMAGE_REGION}-docker.pkg.dev/${DOCKER_REPO_PATH}:${DOCKER_TAG}"
-          echo "Building container image $DOCKER_IMAGE"
-          docker build -t "$DOCKER_IMAGE" .
-
-  app:start:
+  app:local-start:
     desc: Start the background app
     deps:
       - app:build
@@ -89,7 +78,7 @@ tasks:
       - echo "Logs available at {{.APP_LOG}}"
 
 
-  app:stop:
+  app:local-stop:
     desc: Stop the background app
     cmds:
       - cmd: |
@@ -102,15 +91,53 @@ tasks:
           fi
     silent: true
 
-  app:logs:
-    desc: Tail app logs
+  app:build-mac-docker:
+    desc: Build Docker image for Mac (requires Docker daemon)
     cmds:
       - cmd: |
-          if [ -f {{.APP_LOG}} ]; then
-            tail -n +1 -f {{.APP_LOG}}
-          else
-            echo "No app.log yet. Start the app first."
-          fi
+          DOCKER_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/"{{.SVC_NAME}}/mac-{{.SVC_NAME}}:{{.SVC_VER}}
+          docker buildx create --use
+          docker buildx build --platform linux/amd64 --push --no-cache -t $DOCKER_IMAGE .
+    silent: true
+
+  app:build-docker:
+    desc: Build Docker image for Cloud Run (requires Docker daemon)
+    cmds:
+      - cmd: |
+          DOCKER_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/"{{.SVC_NAME}}/{{.SVC_NAME}}:{{.SVC_VER}}
+          echo "Building container image $DOCKER_IMAGE"
+          docker build --platform linux/amd64 --no-cache -t $DOCKER_IMAGE .
+    silent: true
+
+  app:push-docker:
+    desc: Push Docker image to Artifact Registry (requires Docker daemon)
+    deps:
+      - app:build-docker
+    cmds:
+      - cmd: |
+          DOCKER_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/"{{.SVC_NAME}}/{{.SVC_NAME}}:{{.SVC_VER}}
+          echo "Pushing container image $DOCKER_IMAGE to Artifact Registry"
+          docker push $DOCKER_IMAGE
+    silent: true
+
+  app:deploy-cloudrun:
+    desc: Deploy the service to Cloud Run
+    cmds:
+      - cmd: |
+          DOCKER_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/"{{.SVC_NAME}}/{{.SVC_NAME}}:{{.SVC_VER}}
+          echo "Deploying $DOCKER_IMAGE to Cloud Run service {{.SVC_NAME}}"
+          gcloud run deploy {{.SVC_NAME}} \
+            --image $DOCKER_IMAGE \
+            --region ${REGION} \
+            --platform managed \
+            --port 7070 \
+            --env-vars-file build/.env-cloud \
+            --memory ${CLOUD_RUN_MEMORY} \
+            --concurrency ${CLOUD_RUN_CONCURRENCY} \
+            --timeout ${CLOUD_RUN_TIMEOUT} \
+            --allow-unauthenticated
+    silent: true
+
 
   firebase-emulator:start:
     desc: Start Firebase Emulator Suite in background
@@ -172,12 +199,12 @@ tasks:
     desc: Start emulators, build, and run the app
     cmds:
       - task: firebase-emulator:start
-      - task: app:start
+      - task: app:local-start
 
   local-env:stop:
     desc: Stop app and emulators
     cmds:
-      - task: app:stop
+      - task: app:local-stop
       - task: firebase-emulator:stop
 
   local-env:restart:
@@ -207,3 +234,13 @@ tasks:
           status_line "App" "{{.APP_PID}}"
           status_line "Firebase emulators" "{{.EMULATOR_PID}}"
     silent: true
+
+  local-env:app-logs:
+    desc: Tail app logs
+    cmds:
+      - cmd: |
+          if [ -f {{.APP_LOG}} ]; then
+            tail -n +1 -f {{.APP_LOG}}
+          else
+            echo "No app.log yet. Start the app first."
+          fi

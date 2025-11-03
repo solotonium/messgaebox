@@ -25,7 +25,7 @@ type GCP struct {
 func MustCreateClient(ctx context.Context, projectID string, _ ...option.ClientOption) *GCP {
 	client, err := create(ctx, projectID)
 	if err != nil {
-		slog.Error("can't connect to gcp manifesto", "err", err)
+		slog.Error("can't connect to gcp account", "err", err)
 		os.Exit(1)
 	}
 	return client
@@ -73,32 +73,32 @@ func (gcp *GCP) Shutdown(_ context.Context) {
 }
 
 func create(ctx context.Context, projectID string, opts ...option.ClientOption) (*GCP, error) {
-	slog.Info("Initiating connection to Firebase App manifesto")
+	slog.Info("Initiating connection to Firebase App")
 	conf := &firebase.Config{ProjectID: projectID}
 	app, err := firebase.NewApp(ctx, conf, opts...)
 	if err != nil {
 		return nil, err
 	}
 
-	slog.Info("Initiating connection to Firebase Authentication manifesto")
+	slog.Info("Initiating connection to Firebase Authentication")
 	auth, err := app.Auth(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	slog.Info("Initiating connection to Firebase Database manifesto")
+	slog.Info("Initiating connection to Firebase Database")
 	store, err := app.Firestore(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	slog.Info("Initiating connection to PubSub manifesto")
+	slog.Info("Initiating connection to PubSub")
 	ps, err := pubsub.NewClient(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
 
-	slog.Info("Initiating connection to Storage manifesto")
+	slog.Info("Initiating connection to Storage")
 	gcs, err := storage.NewClient(ctx)
 	if err != nil {
 		return nil, err
